@@ -4,8 +4,24 @@ Repozytorium części praktycznej pracy dyplomowej (ZUT, Teleinformatyka).
 Autor: Ivan Birkovskyi
 
 Cała infrastruktura jest opisana w kodzie: **Terraform** tworzy zasoby w Azure,
-**Ansible** konfiguruje serwery, a **GitHub Actions** automatycznie weryfikuje kod
-przy każdej zmianie. Środowisko można w każdej chwili usunąć i odtworzyć od zera.
+**Ansible** konfiguruje serwery, a **GitHub Actions** po każdym `git push` sprawdza kod
+i samodzielnie wdraża całe środowisko. Pipeline loguje się do Azure przez OIDC,
+bez żadnego hasła zapisanego w repozytorium, a stan Terraforma przechowuje w Azure Storage.
+
+## Pipeline CI/CD
+
+```
+git push → walidacja (fmt, validate, składnia playbooka) → terraform apply
+        → ansible-playbook → test HTTP → zamknięcie SSH dla agenta
+```
+
+- **push do `main`** – walidacja i pełne wdrożenie,
+- **pull request** – walidacja i `terraform plan` (podgląd zmian bez wdrażania),
+- **uruchomienie ręczne** (Actions → Run workflow) – `wdrozenie` albo `usuniecie` infrastruktury.
+
+Na czas wdrożenia pipeline dopisuje do reguły SSH adres IP agenta GitHub Actions,
+a po zakończeniu (także po błędzie) usuwa go z zapory. Jednorazowa konfiguracja
+Azure i sekretów GitHub: [`setup/README.md`](setup/README.md).
 
 ## Architektura
 
@@ -55,7 +71,8 @@ Dodatkowo:
 | `ansible.tf`, `inventory.tftpl` | automatyczne generowanie inwentarza Ansible po `terraform apply` |
 | `playbook.yml` | konfiguracja serwerów: Nginx (web) oraz PostgreSQL (db) |
 | `requirements.yml` | kolekcje Ansible potrzebne do playbooka |
-| `.github/workflows/deploy.yml` | pipeline CI: formatowanie i walidacja kodu Terraform |
+| `.github/workflows/deploy.yml` | pipeline CI/CD: walidacja, wdrożenie, usuwanie |
+| `setup/` | jednorazowa konfiguracja OIDC i magazynu stanu |
 
 ## Uruchomienie
 
@@ -94,7 +111,7 @@ terraform destroy
 - [x] Infrastruktura w Terraformie (sieć, podsieci, NSG, maszyny wirtualne)
 - [x] Konfiguracja Nginx i PostgreSQL przez Ansible (baza przez jump host)
 - [x] Automatyczny inwentarz Ansible generowany przez Terraform
-- [x] Pipeline CI: walidacja kodu Terraform
-- [ ] Zdalny stan Terraform (Azure Storage)
-- [ ] Pełne wdrażanie z pipeline'u (plan → apply → Ansible)
-- [ ] Dokumentacja wyników testów
+- [x] Zdalny stan Terraform (Azure Storage)
+- [x] Logowanie GitHub Actions do Azure przez OIDC
+- [x] Pełne wdrażanie z pipeline'u (walidacja → apply → Ansible → test)
+- [x] Testy funkcjonalne i bezpieczeństwa z pomiarem czasu

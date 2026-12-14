@@ -1,7 +1,7 @@
 {
   "name": "github-pull-request",
   "issuer": "https://token.actions.githubusercontent.com",
-  "subject": "repo:gasson1/Azure-IaC-Ansible-Pipeline:pull_request",
+  "subject": "repo:gasson1@165078204/Azure-IaC-Ansible-Pipeline@1427183619:pull_request",
   "description": "GitHub Actions - terraform plan dla pull requestow",
   "audiences": ["api://AzureADTokenExchange"]
 }
