@@ -1,32 +1,183 @@
 name: "Terraform & Ansible CI/CD Pipeline"
 
+# Kiedy pipeline się uruchamia:
+#  - push do main            -> walidacja + pełne wdrożenie (CD)
+#  - pull request do main    -> walidacja + terraform plan (podgląd zmian, bez wdrażania)
+#  - ręcznie (workflow_dispatch) -> wdrożenie albo usunięcie infrastruktury
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "setup/**"
   pull_request:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      akcja:
+        description: "Co zrobić z infrastrukturą"
+        type: choice
+        options:
+          - wdrozenie
+          - usuniecie
+        default: wdrozenie
+
+# id-token: write pozwala pobrać krótkotrwały token OIDC do logowania w Azure.
+# Dzięki temu w repozytorium nie ma żadnego hasła ani klucza do Azure.
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  ARM_USE_OIDC: "true"
+  TF_VAR_allowed_ssh_cidr: ${{ secrets.ADMIN_SSH_CIDR }}
+  TF_IN_AUTOMATION: "true"
 
 jobs:
-  terraform_validation:
-    name: "Weryfikacja kodu Terraform"
+  # ---------------------------------------------------------------
+  walidacja:
+    name: "1. Walidacja kodu"
     runs-on: ubuntu-latest
-
     steps:
       - name: Pobranie kodu z repozytorium
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Konfiguracja narzędzia Terraform
-        uses: hashicorp/setup-terraform@v2
-        with:
-          terraform_version: 1.5.0
+        uses: hashicorp/setup-terraform@v3
 
-      - name: Inicjalizacja Terraforma
+      - name: Inicjalizacja Terraforma (bez backendu)
         run: terraform init -backend=false
 
       - name: Sprawdzenie formatowania kodu
         run: terraform fmt -check
 
-      - name: Walidacja składniowa kodu
+      - name: Walidacja składniowa kodu Terraform
         run: terraform validate
+
+      - name: Instalacja Ansible
+        run: pipx install --include-deps ansible
+
+      - name: Instalacja kolekcji Ansible
+        run: ansible-galaxy collection install -r requirements.yml
+
+      - name: Walidacja składniowa playbooka
+        run: ansible-playbook -i localhost, --syntax-check playbook.yml
+
+  # ---------------------------------------------------------------
+  plan:
+    name: "2. Plan zmian (pull request)"
+    if: github.event_name == 'pull_request'
+    needs: walidacja
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pobranie kodu z repozytorium
+        uses: actions/checkout@v4
+
+      - name: Konfiguracja narzędzia Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Klucz publiczny SSH
+        env:
+          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PUBLIC_KEY" > ~/.ssh/id_rsa.pub
+
+      - name: Inicjalizacja Terraforma (stan w Azure Storage)
+        run: terraform init
+
+      - name: Plan zmian
+        run: terraform plan
+
+  # ---------------------------------------------------------------
+  wdrozenie:
+    name: "3. Wdrożenie (Terraform + Ansible)"
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.akcja == 'wdrozenie')
+    needs: walidacja
+    runs-on: ubuntu-latest
+    concurrency: infrastruktura   # nigdy dwa wdrożenia naraz na tym samym stanie
+    steps:
+      - name: Pobranie kodu z repozytorium
+        uses: actions/checkout@v4
+
+      - name: Konfiguracja narzędzia Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Klucze SSH agenta
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_rsa
+          printf '%s\n' "$SSH_PUBLIC_KEY" > ~/.ssh/id_rsa.pub
+          chmod 600 ~/.ssh/id_rsa
+
+      - name: Publiczny adres IP agenta GitHub Actions
+        id: ip
+        run: echo "adres=$(curl -fsS https://api.ipify.org)" >> "$GITHUB_OUTPUT"
+
+      - name: Inicjalizacja Terraforma (stan w Azure Storage)
+        run: terraform init
+
+      - name: Utworzenie infrastruktury (SSH tymczasowo otwarty dla agenta)
+        id: apply
+        run: terraform apply -auto-approve -var='extra_ssh_cidrs=["${{ steps.ip.outputs.adres }}/32"]'
+
+      - name: Instalacja Ansible i kolekcji
+        run: |
+          pipx install --include-deps ansible
+          ansible-galaxy collection install -r requirements.yml
+
+      - name: Oczekiwanie, aż serwer web przyjmie połączenia SSH
+        run: |
+          IP=$(terraform output -raw web_public_ip)
+          for i in $(seq 1 30); do
+            nc -z -w 5 "$IP" 22 && exit 0
+            sleep 10
+          done
+          exit 1
+
+      - name: Konfiguracja serwerów (Ansible)
+        env:
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          ANSIBLE_FORCE_COLOR: "1"
+        run: ansible-playbook -i inventory.ini playbook.yml
+
+      - name: Test - serwer WWW odpowiada
+        run: curl -fsS -o /dev/null -w "HTTP %{http_code}\n" "http://$(terraform output -raw web_public_ip)"
+
+      - name: Zamknięcie dostępu SSH dla agenta
+        if: always() && steps.apply.outcome == 'success'
+        run: terraform apply -auto-approve -target=azurerm_network_security_group.web_nsg -var='extra_ssh_cidrs=[]'
+
+  # ---------------------------------------------------------------
+  usuniecie:
+    name: "Usunięcie infrastruktury"
+    if: github.event_name == 'workflow_dispatch' && inputs.akcja == 'usuniecie'
+    runs-on: ubuntu-latest
+    concurrency: infrastruktura
+    steps:
+      - name: Pobranie kodu z repozytorium
+        uses: actions/checkout@v4
+
+      - name: Konfiguracja narzędzia Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Klucz publiczny SSH
+        env:
+          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PUBLIC_KEY" > ~/.ssh/id_rsa.pub
+
+      - name: Inicjalizacja Terraforma (stan w Azure Storage)
+        run: terraform init
+
+      - name: Usunięcie wszystkich zasobów
+        run: terraform destroy -auto-approve

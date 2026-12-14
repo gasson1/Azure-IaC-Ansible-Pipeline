@@ -37,6 +37,7 @@ resource "azurerm_subnet" "db_subnet" {
 # ------------------------------------------------------------------
 
 # NSG warstwy web: HTTP dla wszystkich, SSH tylko z zaufanego adresu
+# (oraz, na czas wdrożenia, z adresu agenta GitHub Actions)
 resource "azurerm_network_security_group" "web_nsg" {
   name                = "nsg-web"
   location            = azurerm_resource_group.rg.location
@@ -62,7 +63,7 @@ resource "azurerm_network_security_group" "web_nsg" {
     protocol                   = "Tcp"
     source_port_range          = "*"
     destination_port_range     = "22"
-    source_address_prefix      = var.allowed_ssh_cidr
+    source_address_prefixes    = concat([var.allowed_ssh_cidr], var.extra_ssh_cidrs)
     destination_address_prefix = "*"
   }
 }

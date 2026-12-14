@@ -36,3 +36,9 @@ variable "allowed_ssh_cidr" {
   description = "Adres IP (w formacie CIDR, np. 1.2.3.4/32), z którego wolno łączyć się przez SSH"
   type        = string
 }
+
+variable "extra_ssh_cidrs" {
+  description = "Dodatkowe adresy z dostępem SSH - pipeline dodaje tu tymczasowo adres agenta GitHub Actions"
+  type        = list(string)
+  default     = []
+}

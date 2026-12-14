@@ -3,6 +3,16 @@
 terraform {
   required_version = ">= 1.5.0"
 
+  # Stan infrastruktury przechowywany w Azure Storage, a nie na dysku.
+  # Dzięki temu ten sam stan widzi administrator i pipeline GitHub Actions.
+  # Konto magazynu tworzone jest jednorazowo poza Terraformem (setup/README.md).
+  backend "azurerm" {
+    resource_group_name  = "rg-tfstate"
+    storage_account_name = "tfstatedyplomib"
+    container_name       = "tfstate"
+    key                  = "dyplom.tfstate"
+  }
+
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
