@@ -1,7 +1,7 @@
 name: "Terraform & Ansible CI/CD Pipeline"
 
 # Kiedy pipeline się uruchamia:
-#  - push do main            -> walidacja + pełne wdrożenie (CD)
+#  - push do main            -> walidacja + pełne wdrożenie (CD) + testy
 #  - pull request do main    -> walidacja + terraform plan (podgląd zmian, bez wdrażania)
 #  - ręcznie (workflow_dispatch) -> wdrożenie albo usunięcie infrastruktury
 on:
@@ -149,8 +149,10 @@ jobs:
           ANSIBLE_FORCE_COLOR: "1"
         run: ansible-playbook -i inventory.ini playbook.yml
 
-      - name: Test - serwer WWW odpowiada
-        run: curl -fsS -o /dev/null -w "HTTP %{http_code}\n" "http://$(terraform output -raw web_public_ip)"
+      - name: Testy funkcjonalne i bezpieczeństwa
+        env:
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: bash tests/testy.sh
 
       - name: Zamknięcie dostępu SSH dla agenta
         if: always() && steps.apply.outcome == 'success'
