@@ -29,6 +29,6 @@ az storage container create -n tfstate --account-name tfstatedyplomib
 | `AZURE_TENANT_ID` | `az account show --query tenantId -o tsv` |
 | `AZURE_SUBSCRIPTION_ID` | `az account show --query id -o tsv` |
 | `ADMIN_SSH_CIDR` | adres IP administratora z `/32` |
-| `SSH_PUBLIC_KEY` | zawartość `~/.ssh/id_rsa.pub` |
-| `SSH_PRIVATE_KEY` | zawartość `~/.ssh/id_rsa` |
+| `SSH_PUBLIC_KEY` | zawartość `~/.ssh/id_ed25519.pub` |
+| `SSH_PRIVATE_KEY` | zawartość `~/.ssh/id_ed25519` |
 | `DB_PASSWORD` | hasło użytkownika bazy danych |

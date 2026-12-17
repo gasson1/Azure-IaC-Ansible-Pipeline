@@ -36,7 +36,7 @@ resource "azurerm_subnet" "db_subnet" {
 # 3. Zapory sieciowe (NSG) - zasada najmniejszych uprawnień
 # ------------------------------------------------------------------
 
-# NSG warstwy web: HTTP dla wszystkich, SSH tylko z zaufanego adresu
+# NSG warstwy web: HTTP i HTTPS dla wszystkich, SSH tylko z zaufanego adresu
 # (oraz, na czas wdrożenia, z adresu agenta GitHub Actions)
 resource "azurerm_network_security_group" "web_nsg" {
   name                = "nsg-web"
@@ -51,6 +51,18 @@ resource "azurerm_network_security_group" "web_nsg" {
     protocol                   = "Tcp"
     source_port_range          = "*"
     destination_port_range     = "80"
+    source_address_prefix      = "Internet"
+    destination_address_prefix = "*"
+  }
+
+  security_rule {
+    name                       = "AllowHTTPS"
+    priority                   = 1003
+    direction                  = "Inbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "443"
     source_address_prefix      = "Internet"
     destination_address_prefix = "*"
   }

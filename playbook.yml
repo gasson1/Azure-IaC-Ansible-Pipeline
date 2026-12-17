@@ -1,28 +1,7 @@
 ---
-# ==================================================================
-# Warstwa web: serwer WWW Nginx
-# ==================================================================
-- name: Konfiguracja serwera web
-  hosts: web
-  become: true
-  tasks:
-    - name: Aktualizacja listy pakietów apt
-      apt:
-        update_cache: yes
-        cache_valid_time: 3600
-
-    - name: Instalacja Nginx oraz klienta PostgreSQL (do testów połączenia z bazą)
-      apt:
-        name:
-          - nginx
-          - postgresql-client
-        state: present
-
-    - name: Uruchomienie usługi Nginx
-      service:
-        name: nginx
-        state: started
-        enabled: yes
+# Wspólne ustawienia bazy danych dla obu warstw.
+# Hasło NIE jest zapisane w kodzie - pochodzi ze zmiennej środowiskowej DB_PASSWORD.
+# Adresy sieci (db_private_ip, web_subnet_cidr) przekazuje Terraform w inventory.ini.
 
 # ==================================================================
 # Warstwa bazy danych: PostgreSQL dostępny tylko z podsieci web
@@ -31,11 +10,8 @@
   hosts: db
   become: true
   vars:
-    pg_version: "14"                 # wersja PostgreSQL w Ubuntu 22.04
     db_name: appdb
     db_user: appuser
-    web_subnet: "10.0.1.0/24"        # tylko z tej podsieci wolno łączyć się z bazą
-    # Hasło NIE jest zapisane w kodzie - pobieramy je ze zmiennej środowiskowej
     db_password: "{{ lookup('env', 'DB_PASSWORD') }}"
 
   tasks:
@@ -57,17 +33,27 @@
           - acl                # potrzebne, gdy Ansible działa jako użytkownik postgres
         state: present
 
-    - name: Nasłuchiwanie na interfejsach sieciowych (dostęp i tak ogranicza NSG oraz pg_hba)
+    - name: Wykrycie katalogu konfiguracji zainstalowanej wersji PostgreSQL
+      find:
+        paths: /etc/postgresql
+        file_type: directory
+      register: pg_wersje
+
+    - name: Zapamiętanie ścieżki konfiguracji
+      set_fact:
+        pg_conf_dir: "{{ (pg_wersje.files | map(attribute='path') | sort | last) }}/main"
+
+    - name: Nasłuchiwanie tylko na adresie prywatnym i lokalnie
       lineinfile:
-        path: "/etc/postgresql/{{ pg_version }}/main/postgresql.conf"
+        path: "{{ pg_conf_dir }}/postgresql.conf"
         regexp: "^#?listen_addresses"
-        line: "listen_addresses = '*'"
+        line: "listen_addresses = 'localhost,{{ ansible_default_ipv4.address }}'"
       notify: Restart PostgreSQL
 
     - name: Zezwolenie na logowanie do bazy tylko z podsieci web
       lineinfile:
-        path: "/etc/postgresql/{{ pg_version }}/main/pg_hba.conf"
-        line: "host    {{ db_name }}    {{ db_user }}    {{ web_subnet }}    scram-sha-256"
+        path: "{{ pg_conf_dir }}/pg_hba.conf"
+        line: "host    {{ db_name }}    {{ db_user }}    {{ web_subnet_cidr }}    scram-sha-256"
       notify: Restart PostgreSQL
 
     - name: Uruchomienie usługi PostgreSQL
@@ -94,3 +80,152 @@
       service:
         name: postgresql
         state: restarted
+
+# ==================================================================
+# Warstwa web: aplikacja (systemd) + Nginx jako reverse proxy z TLS
+# ==================================================================
+- name: Konfiguracja serwera web
+  hosts: web
+  become: true
+  vars:
+    db_host: "{{ db_private_ip }}"
+    db_name: appdb
+    db_user: appuser
+    db_password: "{{ lookup('env', 'DB_PASSWORD') }}"
+    tls_dir: /etc/nginx/tls
+
+  tasks:
+    - name: Aktualizacja listy pakietów apt
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Instalacja Nginx, sterownika PostgreSQL dla Pythona i klienta psql
+      apt:
+        name:
+          - nginx
+          - python3-psycopg2
+          - postgresql-client
+        state: present
+
+    # ---------------- aplikacja ----------------
+    - name: Użytkownik systemowy aplikacji (bez powłoki i katalogu domowego)
+      user:
+        name: webapp
+        system: yes
+        shell: /usr/sbin/nologin
+        create_home: no
+
+    - name: Katalogi aplikacji
+      file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /opt/webapp, group: root, mode: "0755" }
+        - { path: /etc/webapp, group: webapp, mode: "0750" }
+
+    - name: Kod aplikacji
+      copy:
+        src: app/app.py
+        dest: /opt/webapp/app.py
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Restart aplikacji
+
+    - name: Dane połączenia z bazą (czytelne tylko dla aplikacji)
+      template:
+        src: templates/webapp.env.j2
+        dest: /etc/webapp/webapp.env
+        owner: root
+        group: webapp
+        mode: "0640"
+      no_log: true
+      notify: Restart aplikacji
+
+    - name: Usługa systemd aplikacji
+      template:
+        src: templates/webapp.service.j2
+        dest: /etc/systemd/system/webapp.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify:
+        - Przeładowanie systemd
+        - Restart aplikacji
+
+    - name: Uruchomienie aplikacji i włączenie przy starcie systemu
+      systemd:
+        name: webapp
+        state: started
+        enabled: yes
+
+    # ---------------- TLS + reverse proxy ----------------
+    - name: Katalog na certyfikat TLS
+      file:
+        path: "{{ tls_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Samopodpisany certyfikat TLS (klucz ECDSA P-256, ważny 1 rok)
+      command: >
+        openssl req -x509 -nodes -days 365
+        -newkey ec -pkeyopt ec_paramgen_curve:prime256v1
+        -keyout {{ tls_dir }}/server.key -out {{ tls_dir }}/server.crt
+        -subj "/CN={{ ansible_host }}"
+        -addext "subjectAltName=IP:{{ ansible_host }}"
+      args:
+        creates: "{{ tls_dir }}/server.crt"
+      notify: Przeładowanie Nginx
+
+    - name: Konfiguracja Nginx (HTTP -> HTTPS, reverse proxy do aplikacji)
+      template:
+        src: templates/nginx-webapp.conf.j2
+        dest: /etc/nginx/sites-available/webapp
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Przeładowanie Nginx
+
+    - name: Włączenie konfiguracji aplikacji
+      file:
+        src: /etc/nginx/sites-available/webapp
+        dest: /etc/nginx/sites-enabled/webapp
+        state: link
+      notify: Przeładowanie Nginx
+
+    - name: Wyłączenie domyślnej strony Nginx
+      file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Przeładowanie Nginx
+
+    - name: Sprawdzenie poprawności konfiguracji Nginx
+      command: nginx -t
+      changed_when: false
+
+    - name: Uruchomienie Nginx
+      service:
+        name: nginx
+        state: started
+        enabled: yes
+
+  handlers:
+    - name: Przeładowanie systemd
+      systemd:
+        daemon_reload: yes
+
+    - name: Restart aplikacji
+      systemd:
+        name: webapp
+        state: restarted
+
+    - name: Przeładowanie Nginx
+      service:
+        name: nginx
+        state: reloaded

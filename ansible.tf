@@ -8,8 +8,9 @@ resource "local_file" "ansible_inventory" {
   file_permission = "0644"
 
   content = templatefile("${path.module}/inventory.tftpl", {
-    web_public_ip  = azurerm_public_ip.web_pip.ip_address
-    db_private_ip  = azurerm_network_interface.db_nic.private_ip_address
-    admin_username = var.admin_username
+    web_public_ip   = azurerm_public_ip.web_pip.ip_address
+    db_private_ip   = azurerm_network_interface.db_nic.private_ip_address
+    web_subnet_cidr = azurerm_subnet.web_subnet.address_prefixes[0]
+    admin_username  = var.admin_username
   })
 }

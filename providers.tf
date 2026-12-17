@@ -16,7 +16,7 @@ terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = "~> 3.117"
+      version = "~> 4.0"
     }
     # Provider "local" zapisuje pliki na dysku - używamy go do
     # automatycznego wygenerowania inwentarza Ansible (ansible.tf).
@@ -29,4 +29,8 @@ terraform {
 
 provider "azurerm" {
   features {}
+
+  # Od wersji 4.x provider wymaga jawnego ID subskrypcji.
+  # null = odczyt ze zmiennej środowiskowej ARM_SUBSCRIPTION_ID (tak działa pipeline).
+  subscription_id = var.subscription_id
 }

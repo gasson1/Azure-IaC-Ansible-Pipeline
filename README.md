@@ -27,20 +27,22 @@ Azure i sekretów GitHub: [`setup/README.md`](setup/README.md).
 
 ```
                  Internet
-        HTTP :80  │   │  SSH :22 (tylko adres IP administratora)
+   HTTPS :443 (HTTP :80 → 301)  │   │  SSH :22 (tylko adres IP administratora)
                   ▼   ▼
 ┌──────────── Grupa zasobów rg-dyplom-prod ─────────────────────────────┐
 │  Sieć wirtualna 10.0.0.0/16                                           │
 │  ┌── Podsieć web 10.0.1.0/24 ──┐      ┌── Podsieć db 10.0.2.0/24 ──┐  │
 │  │  NSG: nsg-web               │      │  NSG: nsg-db               │  │
 │  │  vm-web (Ubuntu 22.04)      │ 5432 │  vm-db (Ubuntu 22.04)      │  │
-│  │  Nginx, publiczny IP        │ ───▶ │  PostgreSQL 14             │  │
+│  │  Nginx (TLS) → aplikacja    │ ───▶ │  PostgreSQL                │  │
 │  │                             │  22  │  tylko prywatny IP         │  │
 │  └─────────────────────────────┘      └────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Warstwa web** – serwer Nginx z publicznym adresem IP.
+- **Warstwa web** – aplikacja w Pythonie (usługa systemd, tylko 127.0.0.1:8000) za Nginxem,
+  który działa jako reverse proxy z TLS; HTTP jest przekierowywany na HTTPS.
+  Aplikacja zapisuje odwiedziny w bazie i udostępnia endpoint `/health`.
 - **Warstwa bazy danych** – PostgreSQL bez publicznego adresu IP, niewidoczny z internetu.
 - Administrator łączy się z bazą przez serwer web, który pełni rolę **jump hosta**.
 
@@ -48,14 +50,17 @@ Azure i sekretów GitHub: [`setup/README.md`](setup/README.md).
 
 | Zapora | Port | Źródło | Decyzja |
 |---|---|---|---|
-| nsg-web | 80 (HTTP) | Internet | zezwól |
+| nsg-web | 80 (HTTP → przekierowanie) | Internet | zezwól |
+| nsg-web | 443 (HTTPS) | Internet | zezwól |
 | nsg-web | 22 (SSH) | adres IP administratora | zezwól |
 | nsg-db | 5432 (PostgreSQL) | podsieć web | zezwól |
 | nsg-db | 22 (SSH) | podsieć web (jump host) | zezwól |
 | nsg-db | pozostałe | dowolne | zablokuj |
 
 Dodatkowo:
-- logowanie na maszyny wyłącznie kluczem SSH (hasła wyłączone),
+- logowanie na maszyny wyłącznie kluczem SSH Ed25519 (hasła wyłączone),
+- aplikacja działa jako osobny użytkownik systemowy z ograniczeniami systemd,
+- PostgreSQL nasłuchuje tylko na adresie prywatnym,
 - PostgreSQL przyjmuje logowanie użytkownika aplikacji tylko z podsieci web (`pg_hba.conf`),
 - hasło do bazy nie jest zapisane w kodzie – pochodzi ze zmiennej środowiskowej `DB_PASSWORD`,
 - pliki z danymi wrażliwymi (`terraform.tfvars`, `*.tfstate`) są wykluczone w `.gitignore`.
@@ -69,7 +74,10 @@ Dodatkowo:
 | `main.tf` | sieć, podsieci, zapory NSG, maszyny wirtualne |
 | `outputs.tf` | adresy IP wyświetlane po wdrożeniu |
 | `ansible.tf`, `inventory.tftpl` | automatyczne generowanie inwentarza Ansible po `terraform apply` |
-| `playbook.yml` | konfiguracja serwerów: Nginx (web) oraz PostgreSQL (db) |
+| `playbook.yml` | konfiguracja serwerów: PostgreSQL (db), aplikacja + Nginx z TLS (web) |
+| `app/app.py` | aplikacja webowa (Python, licznik odwiedzin w bazie, `/health`) |
+| `templates/` | szablony: usługa systemd, konfiguracja Nginx, dane połączenia z bazą |
+| `tests/testy.sh` | automatyczne testy uruchamiane przez pipeline |
 | `requirements.yml` | kolekcje Ansible potrzebne do playbooka |
 | `.github/workflows/deploy.yml` | pipeline CI/CD: walidacja, wdrożenie, usuwanie |
 | `setup/` | jednorazowa konfiguracja OIDC i magazynu stanu |
@@ -77,7 +85,7 @@ Dodatkowo:
 ## Uruchomienie
 
 Wymagania: konto Azure, Azure CLI (`az login`), Terraform ≥ 1.5, Ansible (np. w WSL/Ubuntu),
-para kluczy SSH (`~/.ssh/id_rsa`, `~/.ssh/id_rsa.pub`).
+para kluczy SSH Ed25519 (`ssh-keygen -t ed25519`, pliki `~/.ssh/id_ed25519` i `.pub`).
 
 ```bash
 # 1. Konfiguracja: skopiuj przykład i wpisz swój adres IP
@@ -99,12 +107,18 @@ terraform destroy
 
 ## Testy
 
-| Test | Polecenie | Oczekiwany wynik |
+Pipeline po każdym wdrożeniu uruchamia `tests/testy.sh` i publikuje tabelę wyników w podsumowaniu przebiegu:
+
+| # | Test | Oczekiwany wynik |
 |---|---|---|
-| Idempotentność Ansible | ponowne `ansible-playbook` | `changed=0` |
-| Działanie serwera WWW | `curl -I http://<web_public_ip>` | `HTTP/1.1 200 OK` |
-| Połączenie web → baza | z vm-web: `psql -h <db_private_ip> -U appuser -d appdb` | połączenie udane |
-| Brak dostępu do bazy z internetu | z zewnątrz: `nc -zv <db_private_ip> 5432` | brak połączenia |
+| 1 | Przekierowanie HTTP → HTTPS | `301` na `https://` |
+| 2 | Aplikacja przez HTTPS (reverse proxy) | `HTTP 200`, strona aplikacji |
+| 3 | Aplikacja → baza (`/health`) | `"database": "ok"` |
+| 4 | Idempotentność Ansible | `changed=0` na obu serwerach |
+| 5 | Jump host (`ssh -J`) | `vm-db` |
+| 6 | Baza z internetu (adres prywatny) | brak połączenia |
+| 7 | Port 5432 na publicznym IP | brak połączenia (NSG) |
+| 8 | Logowanie hasłem | odmowa dostępu |
 
 ## Stan prac
 
@@ -114,4 +128,5 @@ terraform destroy
 - [x] Zdalny stan Terraform (Azure Storage)
 - [x] Logowanie GitHub Actions do Azure przez OIDC
 - [x] Pełne wdrażanie z pipeline'u (walidacja → apply → Ansible → test)
-- [x] Testy funkcjonalne i bezpieczeństwa z pomiarem czasu
+- [x] Aplikacja webowa (systemd) za Nginxem z TLS, endpoint `/health`
+- [x] Automatyczne testy funkcjonalne i bezpieczeństwa w pipeline (z pomiarem czasu wdrożenia)

@@ -9,8 +9,11 @@ vm-db ansible_host=${db_private_ip}
 
 [all:vars]
 ansible_user=${admin_username}
-ansible_ssh_private_key_file=~/.ssh/id_rsa
+ansible_ssh_private_key_file=~/.ssh/id_ed25519
 ansible_ssh_common_args='-o StrictHostKeyChecking=accept-new'
+# Adresy z Terraforma - Ansible nie ma ich zapisanych na sztywno
+db_private_ip=${db_private_ip}
+web_subnet_cidr=${web_subnet_cidr}
 
 [db:vars]
 # Baza danych nie ma publicznego adresu IP, więc Ansible łączy się z nią
