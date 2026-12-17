@@ -17,5 +17,7 @@ web_subnet_cidr=${web_subnet_cidr}
 
 [db:vars]
 # Baza danych nie ma publicznego adresu IP, więc Ansible łączy się z nią
-# przez serwer web, który pełni rolę jump hosta (ProxyJump).
-ansible_ssh_common_args='-o StrictHostKeyChecking=accept-new -o ProxyJump=${admin_username}@${web_public_ip}'
+# przez serwer web, który pełni rolę jump hosta. ProxyCommand (zamiast ProxyJump)
+# pozwala przekazać opcje także do połączenia z jump hostem: klucz SSH i akceptację
+# klucza hosta przy pierwszym połączeniu.
+ansible_ssh_common_args='-o StrictHostKeyChecking=accept-new -o ProxyCommand="ssh -W %h:%p -o StrictHostKeyChecking=accept-new -o BatchMode=yes -i ~/.ssh/id_ed25519 ${admin_username}@${web_public_ip}"'
