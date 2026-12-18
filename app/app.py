@@ -7,12 +7,18 @@
 Aplikacja słucha tylko na 127.0.0.1:8000. Z internetu dostępna jest wyłącznie
 przez Nginx (reverse proxy z TLS). Dane logowania do bazy pochodzą ze zmiennych
 środowiskowych ustawianych przez systemd (plik /etc/webapp/webapp.env).
+
+Połączenia z bazą są brane z puli (ThreadedConnectionPool) i używane ponownie,
+zamiast otwierać nowe połączenie TCP + uwierzytelnianie przy każdym zapytaniu.
+Tabelę "odwiedziny" tworzy Ansible, więc aplikacja wykonuje tylko INSERT i SELECT.
 """
 import json
 import os
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psycopg2
+from psycopg2 import pool
 
 DB = {
     "host": os.environ["DB_HOST"],
@@ -22,16 +28,33 @@ DB = {
     "connect_timeout": 3,
 }
 
+_pula = None
+_blokada = threading.Lock()
 
-def zapytanie(sql, z_wynikiem=False):
-    """Wykonuje zapytanie w osobnym połączeniu i zawsze je zamyka."""
-    polaczenie = psycopg2.connect(**DB)
+
+def pula():
+    """Tworzy pulę przy pierwszym użyciu - baza nie musi działać w chwili startu aplikacji."""
+    global _pula
+    with _blokada:
+        if _pula is None:
+            _pula = pool.ThreadedConnectionPool(minconn=1, maxconn=5, **DB)
+        return _pula
+
+
+def zapytanie(sql):
+    """Jedno połączenie z puli na całe zapytanie; zwraca wynik ostatniej instrukcji."""
+    p = pula()
+    polaczenie = p.getconn()
+    zepsute = False
     try:
-        with polaczenie, polaczenie.cursor() as kursor:
+        with polaczenie, polaczenie.cursor() as kursor:   # transakcja: commit albo rollback
             kursor.execute(sql)
-            return kursor.fetchone() if z_wynikiem else None
+            return kursor.fetchone()
+    except psycopg2.OperationalError:
+        zepsute = True        # np. restart bazy - takiego połączenia nie oddajemy do puli
+        raise
     finally:
-        polaczenie.close()
+        p.putconn(polaczenie, close=zepsute)
 
 
 def strona(liczba):
@@ -58,7 +81,7 @@ class Obsluga(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             try:
-                zapytanie("SELECT 1", z_wynikiem=True)
+                zapytanie("SELECT 1")
                 self.odpowiedz(200, "application/json",
                                json.dumps({"status": "ok", "database": "ok"}))
             except Exception:
@@ -66,12 +89,10 @@ class Obsluga(BaseHTTPRequestHandler):
                                json.dumps({"status": "error", "database": "unavailable"}))
         elif self.path == "/":
             try:
-                zapytanie(
-                    "CREATE TABLE IF NOT EXISTS odwiedziny ("
-                    "id serial PRIMARY KEY, czas timestamptz NOT NULL DEFAULT now());"
-                    "INSERT INTO odwiedziny DEFAULT VALUES;"
+                # jedno połączenie i jedna transakcja: zapis odwiedzin + odczyt licznika
+                (liczba,) = zapytanie(
+                    "INSERT INTO odwiedziny DEFAULT VALUES; SELECT count(*) FROM odwiedziny;"
                 )
-                (liczba,) = zapytanie("SELECT count(*) FROM odwiedziny", z_wynikiem=True)
                 self.odpowiedz(200, "text/html; charset=utf-8", strona(liczba))
             except Exception:
                 self.odpowiedz(503, "text/plain; charset=utf-8", "Baza danych niedostępna")

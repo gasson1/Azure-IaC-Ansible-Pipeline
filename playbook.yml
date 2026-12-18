@@ -75,6 +75,16 @@
         name: "{{ db_name }}"
         owner: "{{ db_user }}"
 
+    - name: Tabela aplikacji (schemat bazy zarządzany przez Ansible, nie przez aplikację)
+      become_user: postgres
+      community.postgresql.postgresql_table:
+        db: "{{ db_name }}"
+        name: odwiedziny
+        owner: "{{ db_user }}"
+        columns:
+          - id serial PRIMARY KEY
+          - czas timestamptz NOT NULL DEFAULT now()
+
   handlers:
     - name: Restart PostgreSQL
       service:
