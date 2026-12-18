@@ -47,7 +47,7 @@
       lineinfile:
         path: "{{ pg_conf_dir }}/postgresql.conf"
         regexp: "^#?listen_addresses"
-        line: "listen_addresses = 'localhost,{{ ansible_default_ipv4.address }}'"
+        line: "listen_addresses = 'localhost,{{ ansible_facts['default_ipv4']['address'] }}'"
       notify: Restart PostgreSQL
 
     - name: Zezwolenie na logowanie do bazy tylko z podsieci web
@@ -78,7 +78,7 @@
     - name: Tabela aplikacji (schemat bazy zarządzany przez Ansible, nie przez aplikację)
       become_user: postgres
       community.postgresql.postgresql_table:
-        db: "{{ db_name }}"
+        login_db: "{{ db_name }}"
         name: odwiedziny
         owner: "{{ db_user }}"
         columns:
