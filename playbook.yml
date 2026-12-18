@@ -9,6 +9,9 @@
 - name: Konfiguracja serwera bazy danych
   hosts: db
   become: true
+  # Handlery (restart usług) wykonują się także wtedy, gdy inne zadanie się nie powiedzie.
+  # Bez tego zmieniona konfiguracja mogłaby zostać zapisana, ale nigdy nie wczytana.
+  force_handlers: true
   vars:
     db_name: appdb
     db_user: appuser
@@ -62,6 +65,9 @@
         state: started
         enabled: yes
 
+    - name: Wczytanie nowej konfiguracji PostgreSQL przed tworzeniem użytkownika i bazy
+      meta: flush_handlers
+
     - name: Utworzenie użytkownika bazy danych
       become_user: postgres
       community.postgresql.postgresql_user:
@@ -97,6 +103,7 @@
 - name: Konfiguracja serwera web
   hosts: web
   become: true
+  force_handlers: true
   vars:
     db_host: "{{ db_private_ip }}"
     db_name: appdb
